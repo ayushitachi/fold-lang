@@ -3,7 +3,7 @@ import path from "node:path";
 import { format } from "prettier";
 import { check, compile, formatDiagnostic } from "./index.ts";
 
-const HELP = `foldc: write React with normal HTML and four extra words
+const HELP = `foldc: write React with normal HTML and a few extra words
 
   foldc check [files or folders]   Report problems. Uses the current folder by default.
   foldc eject <file.fold>          Print the React code.

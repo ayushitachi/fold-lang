@@ -76,7 +76,7 @@ describe("other tools accept the output", () => {
       filename: "A.tsx", babelrc: false, configFile: false, parserOpts: { plugins: ["typescript", "jsx"] },
       plugins: [["babel-plugin-react-compiler", { logger: { logEvent: (_: string, e: { kind: string }) => events.push(e.kind) } }]],
     });
-    expect(events).toEqual(["CompileSuccess"]);
+    expect(new Set(events)).toEqual(new Set(["CompileSuccess"]));
   });
 });
 

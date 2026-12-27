@@ -1,0 +1,63 @@
+import { cart, type Item } from "./cart.fold";
+
+const PRODUCTS: Item[] = [
+  { id: 1, name: "Apples", price: 3 },
+  { id: 2, name: "Bread", price: 4 },
+  { id: 3, name: "Cheese", price: 7 },
+];
+
+// The three parts are siblings. None of them passes the cart to another.
+export component Shop() {
+  layout(columns: "1fr 260px", gap: 24) {
+    header    header
+    products  panel
+  }
+
+  layout(below: 640) {
+    header
+    products
+    panel
+  }
+
+  <header><Header /></header>
+  <products><Products /></products>
+  <panel><CartPanel /></panel>
+}
+
+component Header() {
+  use cart
+
+  <h1>Shop</h1>
+  <p>Cart ({cart.items.length})</p>
+}
+
+component Products() {
+  use cart
+
+  <ul>
+    <Each of={PRODUCTS}>
+      {(product) => (
+        <li key={product.id}>
+          {product.name}, {product.price} EUR{" "}
+          <button onClick={() => cart.add(product)} disabled={cart.has(product.id)}>Add</button>
+        </li>
+      )}
+    </Each>
+  </ul>
+}
+
+component CartPanel() {
+  use cart
+
+  <h2>Your cart</h2>
+  <ul>
+    <Each of={cart.items} empty={<li>Your cart is empty.</li>}>
+      {(item) => (
+        <li key={item.id}>
+          {item.name} <button onClick={() => cart.remove(item.id)}>Remove</button>
+        </li>
+      )}
+    </Each>
+  </ul>
+  <strong>Total: {cart.total} EUR</strong>
+}

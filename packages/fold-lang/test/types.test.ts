@@ -62,6 +62,14 @@ test("type errors point at the line and column in the .fold file", async () => {
   ].sort());
 });
 
+test("stores are typed across files", async () => {
+  const errors = await tsc("stores", {
+    "cart.fold": example("cart") + "export const helper = { items: 1 };\n",
+    "A.fold": 'import { cart, helper } from "./cart.fold";\nexport component A() {\n  use cart\n  use helper\n  function f() {\n    cart.items = "x";\n    cart.total = 1;\n    cart.add(1);\n  }\n  <p onClick={f}>{cart.itms}</p>\n}\n',
+  });
+  expect(errors.map((e) => e.slice(0, e.indexOf(":"))).sort()).toEqual(["A.fold(10,24)", "A.fold(4,7)", "A.fold(6,5)", "A.fold(7,10)", "A.fold(8,14)"]);
+});
+
 test("Fold's own errors show up in TypeScript too", async () => {
   const errors = await tsc("rules", { "A.fold": "export component A() {\n  state n = 0\n  function f() {\n    n = 1;\n    console.log(n);\n  }\n  <p onClick={f}>Hi</p>\n}\n" });
   expect(errors).toHaveLength(1);

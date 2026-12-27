@@ -25,3 +25,5 @@ Fold reports every problem in a file at once. An error stops the build. A warnin
 | FOLD019 | A second layout has no `below`, or the first one has it | Fix the `below` option |
 | FOLD020 | The result of changing a state is used | Change it in its own statement |
 | FOLD021 | A hook is called in a function, a condition or the HTML | Call it in its own `const` |
+| FOLD022 | A store is read without `use`, or `use` names something that is not there | Add `use cart` to the component, or import the store |
+| FOLD023 | A shared value from before an `await` is written back | Read the value again after the `await` |

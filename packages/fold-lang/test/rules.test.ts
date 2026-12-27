@@ -5,7 +5,7 @@ import { check, compile } from "../src/index.ts";
 function problems(marked: string) {
   const body = marked.includes("component ") ? marked : `component Demo(title: string, items: string[]) {\n${marked}\n}\n`;
   const start = body.indexOf("«");
-  const source = body.replace(/[«»]/g, "");
+  const source = `${body.replace(/[«»]/g, "")}\nexport store cart {\n  state items = [1]\n  state count = 0\n  state owner = { name: "" }\n}\n`;
   const found = check(source);
   return { found, first: found[0], at: found[0] && source.slice(found[0].start, found[0].end), start, line: found[0] && source.slice(0, found[0].start).split("\n").length };
 }
@@ -22,6 +22,12 @@ const RULES: [string, string, string][] = [
   ["prop without a type", `component Demo(«title») {\n<p>{title}</p>\n}`, "FOLD001"],
   ["load without a type", `load «users» = get(signal)${HTML}`, "FOLD001"],
   ["function without a brace", `function «clear»()\n  title;\n\n<p>Hi</p>`, "FOLD001"],
+  ["store value without use", `const n = «cart».items.length${HTML}`, "FOLD022"],
+  ["use of something unknown", `use «basket»${HTML}`, "FOLD022"],
+  ["push on a store list", `use cart\nfunction f() {\n«cart.items.push»(1);\n}${HTML}`, "FOLD007"],
+  ["write inside a store value", `use cart\nfunction f() {\n«cart.owner.name» = "x";\n}${HTML}`, "FOLD007"],
+  ["change a store while rendering", `use cart\nconst a = («cart.count = 1»)${HTML}`, "FOLD006"],
+  ["old store value after an await", `use cart\nasync function f() {\nconst old = cart.items;\nawait g();\ncart.items = [...«old», 1];\n}${HTML}`, "FOLD023"],
   ["typo in TypeScript", `const a = 1 +* 2${HTML}`, "FOLD002"],
   ["read after write", `state n = 0\nfunction f() {\nn = 1;\nconsole.log(«n»);\n}${HTML}`, "FOLD003"],
   ["read after write in a later callback", `state n = 0\nfunction f() {\nn = 1;\nsetTimeout(() => console.log(«n»));\n}${HTML}`, "FOLD003"],
@@ -91,6 +97,40 @@ describe("rules", () => {
   });
 });
 
+const STORE_RULES: [string, string, string][] = [
+  ["HTML in a store", `store s {\n  state a = 1\n  «<»p>Hi</p>\n}`, "FOLD001"],
+  ["effect in a store", `store s {\n  «effect» { }\n}`, "FOLD001"],
+  ["capital letter", `store «Cart» {\n  state a = 1\n}`, "FOLD001"],
+  ["two names in a const", `store s {\n  state a = [1, 2]\n  «const [b, c] = a»\n}`, "FOLD001"],
+  ["push", `store s {\n  state a: number[] = []\n  function f() {\n    «a.push»(1);\n  }\n}`, "FOLD007"],
+  ["assign to a const", `store s {\n  const a = 1\n  function f() {\n    «a» = 2;\n  }\n}`, "FOLD005"],
+  ["used before declared", `store s {\n  const b = «a» + 1\n  state a = 1\n}`, "FOLD008"],
+  ["hook", `store s {\n  const b = «useThing»()\n}`, "FOLD021"],
+  ["reserved name", `store s {\n  state «useValue» = 1\n}`, "FOLD016"],
+  ["another store in a const", `import { cart } from "./cart.fold";\nstore s {\n  const b = «cart».total\n}`, "FOLD022"],
+  ["old value after an await", `store s {\n  state a = [1]\n  async function f() {\n    const old = a;\n    const n = await g();\n    a = [...«old», n];\n  }\n}`, "FOLD023"],
+  ["await in the middle of a change", `store s {\n  state a = [1]\n  async function f() {\n    a = [...«a», await g()];\n  }\n}`, "FOLD023"],
+  ["await after +=", `store s {\n  state n = 1\n  async function f() {\n    «n» += await g();\n  }\n}`, "FOLD023"],
+  ["never closed", `store «s» {\n  state a = 1\n`, "FOLD001"],
+];
+
+describe("stores", () => {
+  test.each(STORE_RULES)("%s", (_name, marked, code) => {
+    const found = check(marked.replace(/[«»]/g, ""));
+    expect(found.map((d) => d.code)).toEqual([code]);
+    expect(found[0]!.start).toBe(marked.indexOf("«"));
+  });
+
+  test.each([
+    ["reading a value after changing it", `n = 1;\nconsole.log(n);`],
+    ["reading the value after an await", `const x = await g();\na = [...a, x];`],
+    ["replacing the value with an answer", `a = await save(a);`],
+    ["an old value that is only compared", `const before = a;\nawait g();\nif (before !== a) n = 1;`],
+  ])("allows %s", (_name, body) => {
+    expect(check(`store s {\nstate a = [1]\nstate n = 0\nasync function f() {\n${body}\n}\n}`)).toEqual([]);
+  });
+});
+
 const ALLOWED: [string, string][] = [
   ["branches that cannot both run", `state n = 0\nfunction f(a: boolean) {\nif (a) {\nn = 1;\n} else {\nconsole.log(n);\n}\n}${HTML}`],
   ["an early return", `state n = 0\nfunction f(a: boolean) {\nif (a) {\nn = 1;\nreturn;\n}\nconsole.log(n);\n}${HTML}`],
@@ -108,6 +148,8 @@ const ALLOWED: [string, string][] = [
   ["regular expressions and quotes", `const a = /["'{]/.test(title)\nconst b = \`\${title} "quoted"\`${HTML}`],
   ["comments with brackets", `// it's a { test\n/* don't } */\nstate a = 1 // isn't it (\n<p>{/* can't */}Don't stop</p>`],
   ["comments after values", `const url = "https://a.b" // it ends with (\nconst b = title + // why +\n  "x"\nconst c = 1 // see http://x.y =\n<p>{url}{b}{c}</p>`],
+  ["reading a store in an event", `use cart\nfunction f() {\ncart.count++;\nconsole.log(cart.count);\n}${HTML}`],
+  ["a local with the name of a store", `const n = items.map((cart) => cart.length)${HTML}`],
   ["semicolons", `state a = 1;\nconst b = a;\n<p>{b}</p>`],
   ["everything from one line", `component A() { <p>Hi</p> }`],
 ];

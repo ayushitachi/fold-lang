@@ -1,6 +1,6 @@
 # Fold
 
-Fold is a small language for writing React. You write normal TypeScript and normal HTML, plus four extra words: `state`, `load`, `effect` and `layout`. The compiler turns each `.fold` file into the React you would have written by hand, and reports common React mistakes while you type.
+Fold is a small language for writing React. You write normal TypeScript and normal HTML, plus a few extra words: `state`, `load`, `effect` and `layout`, with `store` and `use` for state that components share. The compiler turns each `.fold` file into the React you would have written by hand, and reports common React mistakes while you type.
 
 ```tsx
 import { searchUsers, type User } from "./api";
@@ -38,6 +38,30 @@ export component UsersPage(title: string = "Users") {
       {(user) => <p key={user.id}>{user.name}</p>}
     </Each>
   </results>
+}
+```
+
+Components that are not parent and child can share state, with no provider and no props passed down:
+
+```tsx
+export store cart {
+  state items: Item[] = []
+
+  function add(item: Item) {
+    items = [...items, item];
+  }
+}
+
+export component Header() {
+  use cart
+
+  <h1>Cart ({cart.items.length})</h1>
+}
+
+export component AddButton(item: Item) {
+  use cart
+
+  <button onClick={() => cart.add(item)}>Add</button>
 }
 ```
 
@@ -102,11 +126,12 @@ foldc eject src/App.fold --write # save it as App.tsx
 
 - A plugin for Next.js or webpack. Use `foldc eject` there.
 - A formatter for `.fold` files.
+- Stores on a server, and more than one copy of a store.
 - Changing the compiler options, or reloading a `load` by hand. Add a state to its expression and change that.
 
 ## Architecture
 
-Fold is a source-to-source compiler of about 2,600 lines of TypeScript. It reads a `.fold` file, builds a syntax tree, checks it, and prints React. It adds no runtime library: the output imports only from `react`.
+Fold is a source-to-source compiler of about 3,000 lines of TypeScript. It reads a `.fold` file, builds a syntax tree, checks it, and prints React. It adds no runtime library: the output imports only from `react`.
 
 ### The pipeline
 
@@ -124,12 +149,12 @@ flowchart TD
 
   AST --> ANALYSE
   subgraph MIDDLE["Analysis: check it"]
-    ANALYSE["analyse.ts<br/>names, dependencies, 21 rules"]
+    ANALYSE["analyse.ts<br/>names, dependencies, 23 rules"]
     FACTS[("Names, dependencies<br/>and a list of edits")]
     ANALYSE --> FACTS
   end
 
-  PARSE -. problems .-> DIAG["Diagnostics FOLD001 to FOLD021<br/>every tool below reports them"]
+  PARSE -. problems .-> DIAG["Diagnostics FOLD001 to FOLD023<br/>every tool below reports them"]
   ANALYSE -. problems .-> DIAG
 
   subgraph BACK["Back ends: print it"]
@@ -210,6 +235,13 @@ classDiagram
   class EffectStatement {
     body: Embedded
   }
+  class UseStatement {
+    names: Name[]
+  }
+  class Store {
+    name: Name
+    exported: boolean
+  }
   class Layout {
     rows: Name[][]
     columns: string or null
@@ -231,12 +263,15 @@ classDiagram
   Statement <|-- LoadStatement
   Statement <|-- FunctionStatement
   Statement <|-- EffectStatement
+  Statement <|-- UseStatement
+  FoldFile *-- "many" Store : stores
+  Store *-- "many" Statement : statements
   Span <|-- Name
   Span <|-- Embedded
   Embedded <|-- Markup
 ```
 
-`Component`, `Prop`, `Statement` and `Layout` are spans too. The diagram leaves those lines out to stay readable. The full definition is in [`ast.ts`](packages/fold-lang/src/ast.ts).
+`Component`, `Store`, `Prop`, `Statement` and `Layout` are spans too. The diagram leaves those lines out to stay readable. The full definition is in [`ast.ts`](packages/fold-lang/src/ast.ts).
 
 Three decisions shape this tree:
 
@@ -330,7 +365,7 @@ After a mistake, the parser continues at the next line that clearly starts a sta
 - *Dependencies.* The compiler collects the names that each effect, `load` and `const` reads. If an effect calls a function of the component, it depends on what that function reads.
 - *Reading state too early (FOLD003).* After `count = 1`, a read of `count` still gives the old value in React. The rule looks for reads that come after a change in the same function. It ignores code that cannot run after it, such as the other side of an `if`, and it also catches the next turn of a loop.
 
-Edits come in three kinds: a state change, a `bind` and an `<Each>`.
+Edits come in four kinds: a state change, a `bind`, an `<Each>` and a place that reads a store.
 
 **React output.** `react.ts` turns each part of the tree into plain React:
 
@@ -343,6 +378,8 @@ Edits come in three kinds: a state change, a `bind` and an `<Each>`.
 | `load` | State for the answer, and an effect with an `AbortController` and an optional timer |
 | `<Each>` | Conditions on the status, and `.map()` |
 | `bind={x}` | `value` or `checked`, and `onChange` |
+| `store` | A module variable for each state, and a setter that also updates the consts that depend on it |
+| `use cart` | One `useSyncExternalStore` hook for each value the component shows |
 | `layout` | CSS grid areas in a React 19 `<style>` tag |
 
 Generated names avoid the names in your file. If you already have a `setCount`, Fold uses `setCount2`.
@@ -361,6 +398,19 @@ stateDiagram-v2
   loading --> idle : when becomes false
   ready --> idle : when becomes false
   error --> idle : when becomes false
+```
+
+**Shared state.** The parser reads a `store` with the same code as a component body, so `state`, `const` and `function` mean the same in both. The compiler knows which consts depend on each state, so a setter recalculates only those. In a component, it separates two kinds of reads:
+
+- A read that shows on the page, or that an effect depends on, becomes a hook. React then renders the component again when that value changes.
+- A read in an event handler stays as it is and gets the latest value.
+
+```mermaid
+flowchart LR
+  CLICK["Click in AddButton<br/>cart.add(item)"] --> SET["setItems in the store<br/>saves items, recalculates total"]
+  SET --> PUBLISH["publish<br/>tells every connected component"]
+  PUBLISH --> H["Header shows cart.items<br/>changed: renders again"]
+  PUBLISH --> N["Note shows cart.note<br/>same value: does nothing"]
 ```
 
 **Source maps.** `output.ts` builds the text from pieces. Each piece is generated, copied from the source, or a replacement for a place in the source. That record becomes a version 3 source map with one entry per word. The build output is not formatted, because formatting would move the words. Only `foldc eject` formats.
@@ -391,16 +441,17 @@ sequenceDiagram
 | Edits on copied text, not a rewritten tree | Comments and formatting survive, and positions stay exact | The printer has to place each edit itself |
 | Plain React output, no runtime | Easy to leave, and React tools keep working | The generated code for `load` is long |
 | A separate version for the type checker | Type errors land on your words, not on generated code | Two printers have to stay in step |
+| `use cart` is written out, not guessed | You see what a component is connected to, and each file compiles on its own | One more line in each component |
 | `const` instead of a new word for derived values | One less thing to learn | The compiler decides when `useMemo` is needed |
 
 One known gap: the `react-hooks/exhaustive-deps` lint rule may complain about ejected code when an effect calls a function of the component. The rule wants the function in the list, but that would run the effect on every render.
 
 ### How it is tested
 
-`npm test` runs 104 tests:
+`npm test` runs 142 tests:
 
 - **Rules:** each error has an example of code it must reject, and a set of valid code checks for false alarms.
-- **Behavior:** compiled components run in a simulated browser, including old answers that arrive late.
+- **Behavior:** compiled components run in a simulated browser, including old answers that arrive late, and siblings that share a store.
 - **Other tools:** the output goes through `tsc`, the React hooks lint rules and the React Compiler.
 - **Positions:** source maps and type errors must point at the exact word.
 - **Build:** real Vite builds, and a hot reload on a dev server.

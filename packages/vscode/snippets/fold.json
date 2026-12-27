@@ -4,6 +4,11 @@
     "body": ["export component ${1:Name}() {", "  state ${2:value} = ${3:\"\"}", "", "  <${4:div}>$0</${4:div}>", "}"],
     "description": "A Fold component"
   },
+  "Store": {
+    "prefix": "store",
+    "body": ["export store ${1:name} {", "  state ${2:value} = ${3:\"\"}", "", "  function ${4:change}() {", "    $0", "  }", "}"],
+    "description": "State that any component can use"
+  },
   "Load data": {
     "prefix": "load",
     "body": ["load ${1:items}: ${2:Item}[] = ${3:fetchItems}(signal)"],

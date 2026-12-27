@@ -1,0 +1,23 @@
+export interface Item {
+  id: number;
+  name: string;
+  price: number;
+}
+
+// Shared by the header, the products and the cart panel of the shop.
+export store cart {
+  state items: Item[] = []
+  const total = items.reduce((sum, item) => sum + item.price, 0)
+
+  function add(item: Item) {
+    items = [...items, item];
+  }
+
+  function remove(id: number) {
+    items = items.filter((item) => item.id !== id);
+  }
+
+  function has(id: number) {
+    return items.some((item) => item.id === id);
+  }
+}

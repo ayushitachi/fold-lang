@@ -62,12 +62,19 @@ export interface EffectStatement extends Base {
   body: Embedded;
 }
 
+/** `use cart` connects a component to shared state. */
+export interface UseStatement extends Base {
+  kind: "use";
+  names: Name[];
+}
+
 export type Statement =
   | StateStatement
   | ConstStatement
   | LoadStatement
   | FunctionStatement
-  | EffectStatement;
+  | EffectStatement
+  | UseStatement;
 
 export interface Layout extends Span {
   rows: Name[][];
@@ -92,6 +99,14 @@ export interface Component extends Span {
   markup: Markup[];
 }
 
+/** State that any component can use. */
+export interface Store extends Span {
+  name: Name;
+  exported: boolean;
+  statements: Statement[];
+}
+
 export interface FoldFile {
   components: Component[];
+  stores: Store[];
 }

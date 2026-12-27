@@ -28,8 +28,29 @@ export component Sink(filters: string[] = [], onSave: (n: number) => void) {
     {(row) => <p key={row}>{row}</p>}
   </Each>
 }
+export store settings {
+  state theme: "light" | "dark" = "light"
+  state user: { name: string; address: { city: string } } | null = null
+  state seen = new Set<number>()
+  const isDark = theme === "dark"
+  function see(id: number) {
+    seen = new Set(seen).add(id);
+  }
+  function wasSeen(id: number) {
+    return seen.has(id);
+  }
+}
+export component Settings(id: number) {
+  use settings
+  effect {
+    document.title = settings.theme;
+    settings.see(id);
+  }
+  <select bind={settings.theme}><option value="light">Light</option></select>
+  <p onClick={() => { settings.theme = "dark"; }}>{settings.wasSeen(id) ? "seen" : "new"} {settings.user?.name}</p>
+}
 declare function useWidth(): number;
 declare function fetchRows(o: object, s: AbortSignal): Promise<string[]>;
 `;
 
-export const SAMPLES: [string, string][] = [...["App", "UsersPage", "Todo"].map((name): [string, string] => [name, example(name)]), ["Sink", KITCHEN_SINK]];
+export const SAMPLES: [string, string][] = [...["App", "UsersPage", "Todo", "Shop", "cart"].map((name): [string, string] => [name, example(name)]), ["Sink", KITCHEN_SINK]];

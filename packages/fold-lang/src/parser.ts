@@ -1,15 +1,17 @@
 import { parse as parseModule, parseExpression, type ParserOptions } from "@babel/parser";
 import type * as t from "@babel/types";
 import type {
-  Component, Embedded, FoldFile, Layout, LoadStatement, Markup, Name, Prop, Span, Statement,
+  Component, Embedded, FoldFile, Layout, LoadStatement, Markup, Name, Prop, Span, Statement, Store,
 } from "./ast.ts";
 import { Diagnostics, positionAt } from "./diagnostics.ts";
 import { ScanError, Scanner } from "./scanner.ts";
 
 const COMPONENT = /^(export[ \t]+(?:default[ \t]+)?)?component(?=[ \t]+[A-Za-z_$]|[ \t]*(?:[({]|$))/m;
-const STATEMENT_START = /^(?:(?:state|const|load|effect|layout|function)\b|async[ \t]+function\b|<(?:[A-Za-z]|>))/;
+const STORE = /^(export[ \t]+)?store(?=[ \t]+[A-Za-z_$][\w$]*[ \t]*(?:\{|$))/m;
+const STATEMENT_START = /^(?:(?:state|const|load|effect|layout|function)\b|use[ \t]+[A-Za-z_$]|async[ \t]+function\b|<(?:[A-Za-z]|>))/;
 const CONTINUES = /^(?:[.?:+\-*/%&|^=,([<>`]|(?:with|as|satisfies|instanceof|in)\b)/;
-const WORDS = "state, const, load, effect, function, layout or an HTML tag";
+const WORDS = "state, const, load, effect, function, use, layout or an HTML tag";
+const STORE_WORDS = "state, const or function";
 const HINTS: Record<string, string> = {
   let: 'Use "state" for a value that changes, or "const" for one that does not.',
   var: 'Use "state" for a value that changes, or "const" for one that does not.',
@@ -42,11 +44,17 @@ class Parser {
 
   file(): FoldFile {
     const components: Component[] = [];
+    const stores: Store[] = [];
     while (this.p < this.source.length) {
       const lineStart = this.p === 0 || this.source[this.p - 1] === "\n";
       const match = lineStart ? COMPONENT.exec(this.source.slice(this.p)) : null;
       if (match?.index === 0) {
         components.push(this.component(match));
+        continue;
+      }
+      const store = lineStart ? STORE.exec(this.source.slice(this.p)) : null;
+      if (store?.index === 0) {
+        stores.push(this.store(store));
         continue;
       }
       try {
@@ -55,7 +63,7 @@ class Parser {
         this.p++; // Module code outside components is checked by TypeScript, not here.
       }
     }
-    return { components };
+    return { components, stores };
   }
 
   // ---- Components
@@ -101,7 +109,22 @@ class Parser {
     return component;
   }
 
-  private body(component: Component): void {
+  private store(match: RegExpExecArray): Store {
+    const start = this.p;
+    this.p += match[0].length;
+    const name = this.name("a name for the store");
+    if (/^[A-Z]/.test(name.text)) {
+      this.fail(`Store names start with a small letter. Rename it to ${name.text.charAt(0).toLowerCase()}${name.text.slice(1)}.`, name);
+    }
+    this.spaces();
+    this.p++; // The "{" that STORE looked for, or the end of a half-written line.
+    const store: Store = { start, end: start, name, exported: Boolean(match[1]), statements: [] };
+    this.body(store);
+    store.end = this.p;
+    return store;
+  }
+
+  private body(component: Component | Store): void {
     for (;;) {
       const before = this.p;
       let comments: Span | null = null;
@@ -126,8 +149,9 @@ class Parser {
     }
   }
 
-  private statement(component: Component, comments: Span | null): void {
+  private statement(component: Component | Store, comments: Span | null): void {
     const start = this.p;
+    if (!("markup" in component)) return this.storeStatement(component, comments);
     if (this.source[start] === "<" || this.source[start] === "{") {
       component.markup.push(this.markup());
       return;
@@ -138,6 +162,7 @@ class Parser {
       case "const": component.statements.push(this.constant(start, comments)); return;
       case "load": component.statements.push(this.load(start, comments)); return;
       case "effect": component.statements.push(this.effect(start, comments)); return;
+      case "use": component.statements.push(this.use(start, comments)); return;
       case "layout": component.layouts.push(this.layout(start)); return;
       case "async":
       case "function": component.statements.push(this.func(start, word, comments)); return;
@@ -146,7 +171,25 @@ class Parser {
     throw new ScanError(`Fold does not know "${word.text}" here. ${hint}`, word.start, word.end);
   }
 
+  private storeStatement(store: Store, comments: Span | null): void {
+    const start = this.p;
+    const word = this.name(STORE_WORDS);
+    if (word.text === "state") store.statements.push(this.state(start, comments));
+    else if (word.text === "const") store.statements.push(this.constant(start, comments));
+    else if (word.text === "function" || word.text === "async") store.statements.push(this.func(start, word, comments));
+    else throw new ScanError(`A store holds only ${STORE_WORDS}. Put "${word.text}" in a component that uses the store.`, word.start, word.end);
+  }
+
   // ---- Statements
+
+  private use(start: number, comments: Span | null): Statement {
+    const names = [this.name("the name of a store")];
+    while (this.source[this.p] === ",") {
+      this.p++;
+      names.push(this.name("the name of a store"));
+    }
+    return { kind: "use", start, end: this.p, comments, names };
+  }
 
   private state(start: number, comments: Span | null): Statement {
     const name = this.name("a name for the state");
@@ -477,7 +520,9 @@ class Parser {
   }
 
   private atComponent(p: number): boolean {
-    return (p === 0 || this.source[p - 1] === "\n") && COMPONENT.exec(this.source.slice(p, p + 200))?.index === 0;
+    if (p > 0 && this.source[p - 1] !== "\n") return false;
+    const text = this.source.slice(p, p + 200);
+    return COMPONENT.exec(text)?.index === 0 || STORE.exec(text)?.index === 0;
   }
 
   private nextComponent(p: number): number {

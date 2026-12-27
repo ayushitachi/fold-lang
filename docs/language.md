@@ -104,6 +104,55 @@ effect {
 
 It runs after a render in which a value it reads has changed. You never list those values. Return a function to clean up.
 
+## `store`: state that any component can use
+
+A `store` holds state for components that are not parent and child. There is no provider to add and no props to pass down.
+
+```tsx
+// cart.fold
+export store cart {
+  state items: Item[] = []
+  const total = items.reduce((sum, item) => sum + item.price, 0)
+
+  function add(item: Item) {
+    items = [...items, item];
+  }
+}
+```
+
+A component says `use cart`, and then reads and changes it:
+
+```tsx
+import { cart } from "./cart.fold";
+
+export component CartPanel() {
+  use cart
+
+  <p>{cart.items.length} items, {cart.total} EUR</p>
+  <button onClick={() => { cart.items = []; }}>Empty</button>
+}
+```
+
+- A store holds `state`, `const` and `function`. Its name starts with a small letter.
+- A component renders again only when a value that it shows changes. Calling a store function in the HTML, such as `cart.has(id)`, makes it follow the whole store.
+- `bind={filters.query}` connects a form control to a store.
+- Inside a store, and in event handlers, you always read the latest value. Reading a value right after you change it is fine.
+- There is one copy for the whole app. State that belongs to one component stays in `state`.
+- Stores are for the browser. On a server, all visitors would share the same copy.
+- An effect, or a `load`, that calls a store function does not follow what that function reads. Read the value itself, such as `cart.total`.
+- Saving a store file during development resets its state.
+
+Two components cannot change a store at the same moment, because a browser tab runs one piece of code at a time. The second change sees the first. The one risk is reading a value, waiting, and then writing the old value back. Fold reports the common cases as FOLD023:
+
+```tsx
+const old = items;
+const price = await getPrice(item);
+items = [...old, { ...item, price }];    // error: a change during the wait would be lost
+items = [...items, { ...item, price }];  // fine
+```
+
+In a plain `.tsx` file, write `const items = cart.useValue((cart) => cart.items)`.
+
 ## `layout`: a map of the page
 
 ```tsx

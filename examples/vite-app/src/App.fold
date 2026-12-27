@@ -1,12 +1,16 @@
+import { Shop } from "./Shop.fold";
 import { Todo } from "./Todo.fold";
 import { UsersPage } from "./UsersPage.fold";
 
 export component App() {
-  state page: "users" | "todo" = "users"
+  state page: "users" | "todo" | "shop" = "users"
 
   <nav>
     <label><input type="radio" name="page" value="users" bind={page} /> Users</label>
     <label><input type="radio" name="page" value="todo" bind={page} /> Todo</label>
+    <label><input type="radio" name="page" value="shop" bind={page} /> Shop</label>
   </nav>
-  {page === "users" ? <UsersPage /> : <Todo />}
+  {page === "users" && <UsersPage />}
+  {page === "todo" && <Todo />}
+  {page === "shop" && <Shop />}
 }

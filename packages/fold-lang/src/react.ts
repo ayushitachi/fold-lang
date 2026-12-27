@@ -1,6 +1,6 @@
 import * as t from "@babel/types";
-import type { ConstStatement, EffectStatement, Layout, LoadStatement, Markup, Prop, Span, StateStatement } from "./ast.ts";
-import { type AnalysedComponent, type Analysis, type BindEdit, callsHook, type EachEdit, type Edit, type WriteEdit } from "./analyse.ts";
+import type { ConstStatement, EffectStatement, Layout, LoadStatement, Markup, Prop, Span, StateStatement, Statement } from "./ast.ts";
+import { type AnalysedComponent, type AnalysedStore, type Analysis, type BindEdit, callsHook, type EachEdit, type Edit, type StoreEdit, type WriteEdit } from "./analyse.ts";
 import { Output } from "./output.ts";
 import { spanOf } from "./parser.ts";
 
@@ -27,9 +27,11 @@ export function toReact(source: string, analysis: Analysis): Output {
   };
   const body = new Output(source);
   let at = analysis.importOffset;
-  for (const analysed of analysis.components) {
+  const blocks = [...analysis.components, ...analysis.stores].sort((a, b) => a.component.start - b.component.start);
+  for (const analysed of blocks) {
     body.copy({ start: at, end: analysed.component.start });
-    new ComponentPrinter(source, body, analysed, taken, hook).print();
+    const printer = "store" in analysed ? new StorePrinter(source, body, analysed, taken, hook) : new ComponentPrinter(source, body, analysed, taken, hook);
+    printer.print();
     at = analysed.component.end;
   }
   body.copy({ start: at, end: source.length });
@@ -52,12 +54,14 @@ function unique(name: string, taken: Set<string>): string {
 }
 
 class ComponentPrinter {
-  private readonly source: string;
-  private readonly out: Output;
-  private readonly analysed: AnalysedComponent;
-  private readonly taken: Set<string>;
-  private readonly hook: (name: string) => string;
+  protected readonly source: string;
+  protected readonly out: Output;
+  protected readonly analysed: AnalysedComponent;
+  protected readonly taken: Set<string>;
+  protected readonly hook: (name: string) => string;
   private readonly setters = new Map<string, string>();
+  /** The variables that hold store values, by `cart.items`. */
+  private readonly storeNames = new Map<string, string>();
   /** Replacements for the parameter of an inline error callback. */
   private readonly renames = new Map<number, { end: number; text: string }>();
 
@@ -80,8 +84,9 @@ class ComponentPrinter {
     this.props(component.props, defaults);
     out.add(") {\n");
     const effects = component.statements.filter((s) => s.kind === "effect");
+    for (const value of this.analysed.storeValues) this.storeValue(value);
     for (const s of component.statements) {
-      if (s.kind === "effect") continue;
+      if (s.kind === "effect" || s.kind === "use") continue;
       this.comments(s.comments);
       if (s.kind === "state") this.state(s);
       else if (s.kind === "const") this.constant(s);
@@ -139,9 +144,37 @@ class ComponentPrinter {
     if (rest) out.add(named.length ? " & " : "").copy(rest.type);
   }
 
+  // ---- Stores
+
+  private storeValue(value: string): void {
+    const [store, field] = value.split(".") as [string, string?];
+    const name = this.storeName(value);
+    this.out.add(`const ${name} = ${store}.useValue((${store}) => ${store}${field ? `.${field}` : ""});\n\n`);
+  }
+
+  private storeName(value: string): string {
+    let name = this.storeNames.get(value);
+    if (!name) {
+      const [store, field] = value.split(".") as [string, string?];
+      this.storeNames.set(value, (name = unique(`${store}${field ? capitalize(field) : "Now"}`, this.taken)));
+    }
+    return name;
+  }
+
+  private storeRead(edit: StoreEdit): void {
+    const name = this.storeName(edit.field === null ? edit.store : `${edit.store}.${edit.field}`);
+    this.out.replace(edit, edit.shorthand ? `${edit.store}: ${name}` : name);
+  }
+
+  /** The names a statement depends on, as they are called in the output. */
+  private inputs(s: Statement): string[] {
+    const { dependencies, storeValues } = this.analysed;
+    return dependencies.get(s)!.map((name) => (storeValues.includes(name) ? this.storeName(name) : name));
+  }
+
   // ---- Statements
 
-  private comments(comments: Span | null): void {
+  protected comments(comments: Span | null): void {
     if (comments) this.out.copy(comments).add("\n");
   }
 
@@ -169,19 +202,19 @@ class ComponentPrinter {
     this.copy({ start: s.code.start, end: declaration.init.start! });
     this.out.add(`${this.hook("useMemo")}(() => `);
     this.copy(spanOf(declaration.init), declaration.init.type === "ObjectExpression");
-    this.out.add(`, [${this.analysed.dependencies.get(s)!.join(", ")}]);`);
+    this.out.add(`, [${this.inputs(s).join(", ")}]);`);
   }
 
   private effect(s: EffectStatement): void {
     this.out.add(`${this.hook("useEffect")}(() => `);
     this.copy(s.body);
-    this.out.add(`, [${this.analysed.dependencies.get(s)!.join(", ")}]);`);
+    this.out.add(`, [${this.inputs(s).join(", ")}]);`);
   }
 
   private load(s: LoadStatement): void {
     const { out } = this;
     const name = s.name.text;
-    const inputs = this.analysed.dependencies.get(s)!;
+    const inputs = this.inputs(s);
     const result = unique(`${name}Result`, this.taken);
     const setResult = unique(`set${capitalize(result)}`, this.taken);
     // These live inside the effect, so they only have to avoid the names used there.
@@ -270,7 +303,7 @@ class ComponentPrinter {
   // ---- Copying user code
 
   /** Copies source, replacing Fold's own syntax inside it with React. */
-  private copy(span: Span, parenthesize = false): void {
+  protected copy(span: Span, parenthesize = false): void {
     const { out } = this;
     if (parenthesize) out.add("(");
     let at = span.start;
@@ -285,6 +318,7 @@ class ComponentPrinter {
       out.copy({ start: at, end: edit.start });
       if ("text" in edit) out.replace(edit, edit.text);
       else if (edit.kind === "write") this.write(edit);
+      else if (edit.kind === "store") this.storeRead(edit);
       else if (edit.kind === "bind") this.bind(edit);
       else this.each(edit);
       at = edit.end;
@@ -298,11 +332,11 @@ class ComponentPrinter {
     this.copy(part, part.node === null || !isTight(part.node));
   }
 
-  private node(node: t.Node): void {
+  protected node(node: t.Node): void {
     this.wrapped({ node, ...spanOf(node) });
   }
 
-  private write(edit: WriteEdit): void {
+  protected write(edit: WriteEdit): void {
     const { out } = this;
     const { node, state } = edit;
     const target = node.type === "UpdateExpression" ? node.argument : node.left;
@@ -327,10 +361,11 @@ class ComponentPrinter {
   private bind(edit: BindEdit): void {
     const { out } = this;
     const { state, path, control } = edit;
-    const read = [state, ...path].join(".");
-    const event = unique("event", new Set([state]));
-    const { typeText } = this.analysed.names.get(state)!;
-    const cast = typeText && typeText !== "string" && control === "text" ? ` as typeof ${read}` : "";
+    const store = edit.store;
+    const read = [store ? this.storeName(`${store}.${state}`) : state, ...path].join(".");
+    const event = unique("event", new Set([state, store ?? ""]));
+    const typeText = store ? null : this.analysed.names.get(state)!.typeText;
+    const cast = control === "text" && (store || (typeText && typeText !== "string")) ? ` as typeof ${read}` : "";
     let next = { text: `${event}.target.value${cast}`, number: `${event}.target.valueAsNumber`, checkbox: `${event}.target.checked`, radio: "" }[control];
     if (control === "radio") {
       const value = this.attributeText(edit.value!);
@@ -339,6 +374,11 @@ class ComponentPrinter {
     } else if (control === "checkbox") out.replace(edit.name, "checked").add(`={${read}}`);
     else if (control === "number") out.replace(edit.name, "value").add(`={Number.isNaN(${read}) ? "" : ${read}}`);
     else out.replace(edit.name, "value").add(`={${read}}`);
+    if (store) {
+      const target = `${store}.${state}`;
+      out.add(` onChange={(${control === "radio" ? "" : event}) => { ${target} = ${path.length ? updated(target, path, next) : next}; }}`);
+      return;
+    }
     const update = path.length ? `(${state}) => (${updated(state, path, next)})` : next;
     // The event is not available later, so the updater form reads it first.
     if (path.length && control !== "radio") {
@@ -418,7 +458,7 @@ class ComponentPrinter {
 
   // ---- Helpers
 
-  private setter(state: string): string {
+  protected setter(state: string): string {
     let name = this.setters.get(state);
     if (!name) this.setters.set(state, (name = unique(`set${capitalize(state)}`, this.taken)));
     return name;
@@ -431,6 +471,84 @@ class ComponentPrinter {
 
   private editAt(span: Span, kind: Edit["kind"]): boolean {
     return this.analysed.edits.some((e) => e.kind === kind && e.start === span.start && e.end === span.end);
+  }
+}
+
+/**
+ * Prints a store as plain variables, with one setter for each state. The setter also works out
+ * the consts that depend on that state, and then tells the components that use the store.
+ */
+class StorePrinter extends ComponentPrinter {
+  override print(): void {
+    const { out } = this;
+    const { store, dependencies } = this.analysed as AnalysedStore;
+    const used = new Set([...this.taken]);
+    const [listeners, value, read, publish, subscribe, listener] = ["listeners", "value", "read", "publish", "subscribe", "listener"]
+      .map((n) => unique(n, used)) as [string, string, string, string, string, string];
+    const consts = store.statements.filter((s): s is ConstStatement => s.kind === "const");
+    const compute = new Map(consts.map((s) => [s, unique(`work${capitalize(s.names[0]!.text)}`, used)]));
+
+    out.add(`${store.exported ? "export " : ""}const `).copy(store.name).add(" = (() => {\n");
+    for (const s of store.statements) {
+      this.comments(s.comments);
+      if (s.kind === "state") {
+        out.add("let ").copy(s.name);
+        if (s.type) out.add(": ").copy(s.type);
+        out.add(" = ");
+        this.copy(s.initial);
+        out.add(";\n\n");
+      } else if (s.kind === "const" && s.code.node?.type === "VariableDeclaration") {
+        const { init, id } = s.code.node.declarations[0]!;
+        out.add(`const ${compute.get(s)} = () => `);
+        this.copy(spanOf(init!), init!.type === "ObjectExpression");
+        out.add(";\nlet ").copy(spanOf(id)).add(` = ${compute.get(s)}();\n\n`);
+      } else if (s.kind === "function") {
+        this.copy(s.code);
+        out.add("\n\n");
+      }
+    }
+    for (const s of store.statements) {
+      if (s.kind !== "state") continue;
+      const name = s.name.text;
+      const changed = new Set([name]);
+      const next = unique("next", new Set([name]));
+      out.add(`function ${this.setter(name)}(${next}: typeof ${name}) {\nif (Object.is(${name}, ${next})) return;\n${name} = ${next};\n`);
+      for (const c of consts) {
+        if (!dependencies.get(c)!.some((d) => changed.has(d))) continue;
+        changed.add(c.names[0]!.text);
+        out.add(`${c.names[0]!.text} = ${compute.get(c)}();\n`);
+      }
+      out.add(`${publish}();\n}\n\n`);
+    }
+    const names = store.statements.flatMap((s) => (s.kind === "const" ? s.names.map((n) => n.text) : s.kind === "state" || s.kind === "function" ? [s.name.text] : []));
+    out.add(`const ${listeners} = new Set<() => void>();\nconst ${read} = () => ({ ${names.join(", ")} });\nlet ${value} = ${read}();\n\n`);
+    out.add(`function ${publish}() {\n${value} = ${read}();\nfor (const ${listener} of [...${listeners}]) ${listener}();\n}\n\n`);
+    out.add(`function ${subscribe}(${listener}: () => void) {\n${listeners}.add(${listener});\nreturn () => {\n${listeners}.delete(${listener});\n};\n}\n\n`);
+    out.add(`function useValue<T>(select: (now: typeof ${value}) => T): T {\nreturn ${this.hook("useSyncExternalStore")}(${subscribe}, () => select(${value}), () => select(${value}));\n}\n\nreturn {\n`);
+    for (const s of store.statements) {
+      if (s.kind === "function") out.add(`${s.name.text},\n`);
+      else if (s.kind === "const") out.add(`get ${s.names[0]!.text}() {\nreturn ${s.names[0]!.text};\n},\n`);
+      else if (s.kind === "state") {
+        const name = s.name.text;
+        const next = unique("next", new Set([name]));
+        out.add(`get ${name}() {\nreturn ${name};\n},\nset ${name}(${next}) {\n${this.setter(name)}(${next});\n},\n`);
+      }
+    }
+    out.add("useValue,\n};\n})();");
+  }
+
+  /** Inside a store a state is a plain variable, so the new value can be worked out from it directly. */
+  protected override write(edit: WriteEdit): void {
+    const { out } = this;
+    const { node, state } = edit;
+    out.replace(spanOf(node.type === "UpdateExpression" ? node.argument : node.left), this.setter(state)).add("(");
+    if (node.type === "UpdateExpression") out.add(`${state} ${node.operator[0]} 1`);
+    else if (node.operator === "=") this.copy(spanOf(node.right));
+    else {
+      out.add(`${state} ${node.operator.slice(0, -1)} `);
+      this.node(node.right);
+    }
+    out.add(")");
   }
 }
 

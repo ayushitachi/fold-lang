@@ -1,5 +1,5 @@
-import type { Span } from "./ast.ts";
-import type { AnalysedComponent, Analysis } from "./analyse.ts";
+import type { Span, Statement } from "./ast.ts";
+import type { AnalysedComponent, AnalysedStore, Analysis } from "./analyse.ts";
 import { Output } from "./output.ts";
 import { spanOf } from "./parser.ts";
 import { areaTag } from "./react.ts";
@@ -12,6 +12,9 @@ type __Loaded<T> =
   | { readonly status: "ready"; readonly data: T };
 declare function __state<T>(value: T): T;
 declare function __loaded<T>(): __Loaded<T>;
+type __Use<V> = { useValue<T>(select: (now: V) => T): T };
+declare function __store<S, R>(state: S, rest: R): S & Readonly<R> & __Use<Readonly<S & R>>;
+declare function __use(store: __Use<any>): void;
 `;
 const EACH = `declare function Each<T>(props: {
   of: readonly T[] | __Loaded<readonly T[]>;
@@ -30,9 +33,11 @@ const EACH = `declare function Each<T>(props: {
 export function toTypes(source: string, analysis: Analysis): Output {
   const out = new Output(source);
   let at = 0;
-  for (const analysed of analysis.components) {
+  const blocks = [...analysis.components, ...analysis.stores].sort((a, b) => a.component.start - b.component.start);
+  for (const analysed of blocks) {
     out.copy({ start: at, end: analysed.component.start });
-    component(out, analysed);
+    if ("store" in analysed) store(out, analysed as AnalysedStore);
+    else component(out, analysed);
     at = analysed.component.end;
   }
   out.copy({ start: at, end: source.length }).add(`\n${PRELUDE}`);
@@ -62,33 +67,7 @@ function component(out: Output, { component: c, edits }: AnalysedComponent): voi
     if (rest) out.add(" & ").copy(rest.type);
   }
   out.add("): __Node {\n");
-  for (const s of c.statements) {
-    switch (s.kind) {
-      case "state":
-        if (!s.initial.node) break;
-        out.add("let ").copy(s.name);
-        if (s.type) out.add(": ").copy(s.type);
-        out.add(" = __state");
-        if (s.type) out.add("<").copy(s.type).add(">");
-        out.add("(").copy(s.initial).add(");\n");
-        break;
-      case "const":
-      case "function":
-        if (s.code.node) out.copy(s.code).add(";\n");
-        break;
-      case "effect":
-        if (s.body.node) out.add("void ((): void | (() => void) => ").copy(s.body).add(");\n");
-        break;
-      case "load":
-        if (!s.value.node) break;
-        out.add("const ").copy(s.name).add(" = __loaded<").copy(s.type).add(">();\n");
-        out.add("void (async (signal: AbortSignal): Promise<").copy(s.type).add("> => {\nvoid signal;\n");
-        if (s.when) out.add("if (!(").copy(s.when).add(')) throw "idle";\n');
-        if (s.debounce) out.add("setTimeout(() => {}, ").copy(s.debounce).add(");\n");
-        out.add("return ").copy(s.value).add(";\n});\n");
-        break;
-    }
-  }
+  statements(out, c.statements);
   out.add("return (<>\n");
   const swaps: (Span & { text: string })[] = [];
   for (const e of edits) {
@@ -112,4 +91,55 @@ function component(out: Output, { component: c, edits }: AnalysedComponent): voi
     out.copy({ start: at, end: m.end }).add("\n");
   }
   out.add("</>);\n}\n");
+}
+
+function store(out: Output, { store: s }: AnalysedStore): void {
+  out.add(`${s.exported ? "export " : ""}const `).copy(s.name).add(" = (() => {\n");
+  statements(out, s.statements);
+  const list = (kinds: string[]) => {
+    out.add("{ ");
+    for (const x of s.statements) {
+      if (!kinds.includes(x.kind)) continue;
+      for (const name of x.kind === "const" ? x.names : "name" in x ? [x.name] : []) out.copy(name).add(", ");
+    }
+    out.add("}");
+  };
+  out.add("return __store(");
+  list(["state"]);
+  out.add(", ");
+  list(["const", "function"]);
+  out.add(");\n})();\n");
+}
+
+function statements(out: Output, list: Statement[]): void {
+  for (const s of list) {
+    switch (s.kind) {
+      case "state":
+        if (!s.initial.node) break;
+        out.add("let ").copy(s.name);
+        if (s.type) out.add(": ").copy(s.type);
+        out.add(" = __state");
+        if (s.type) out.add("<").copy(s.type).add(">");
+        out.add("(").copy(s.initial).add(");\n");
+        break;
+      case "const":
+      case "function":
+        if (s.code.node) out.copy(s.code).add(";\n");
+        break;
+      case "effect":
+        if (s.body.node) out.add("void ((): void | (() => void) => ").copy(s.body).add(");\n");
+        break;
+      case "use":
+        for (const name of s.names) out.add("__use(").copy(name).add(");\n");
+        break;
+      case "load":
+        if (!s.value.node) break;
+        out.add("const ").copy(s.name).add(" = __loaded<").copy(s.type).add(">();\n");
+        out.add("void (async (signal: AbortSignal): Promise<").copy(s.type).add("> => {\nvoid signal;\n");
+        if (s.when) out.add("if (!(").copy(s.when).add(')) throw "idle";\n');
+        if (s.debounce) out.add("setTimeout(() => {}, ").copy(s.debounce).add(");\n");
+        out.add("return ").copy(s.value).add(";\n});\n");
+        break;
+    }
+  }
 }

@@ -17,6 +17,18 @@
           }
         },
         {
+          "match": "^(?:(export)\\s+)?(store)\\s+([A-Za-z_]\\w*)(?=\\s*\\{)",
+          "captures": {
+            "1": { "name": "keyword.control.export.fold" },
+            "2": { "name": "storage.type.store.fold" },
+            "3": { "name": "entity.name.type.store.fold" }
+          }
+        },
+        {
+          "match": "^\\s+(use)\\s+([A-Za-z_]\\w*(?:\\s*,\\s*[A-Za-z_]\\w*)*)\\s*;?\\s*$",
+          "captures": { "1": { "name": "storage.type.fold" }, "2": { "name": "variable.other.fold" } }
+        },
+        {
           "match": "^\\s+(state|load)\\s+([A-Za-z_]\\w*)",
           "captures": { "1": { "name": "storage.type.fold" }, "2": { "name": "variable.other.fold" } }
         },

@@ -57,6 +57,7 @@ export class LayoutPanel {
 
   async openAutomatically(document: vscode.TextDocument): Promise<void> {
     if (this.panel || this.closedByUser || !vscode.workspace.getConfiguration("fold").get("showLayoutOnOpen")) return;
+    if (!parse(document.getText()).components.length) return;
     await this.show(document);
   }
 
@@ -103,7 +104,7 @@ export class LayoutPanel {
     if (!this.panel || !this.document) return;
     const source = this.document.getText();
     const broken = check(source).find((d) => d.severity === "error" && SHAPE_RULES.test(d.code));
-    if (!broken || !this.picture) this.picture = renderPreview(preview(source, parse(source))) || "<p>There is no component in this file yet.</p>";
+    if (!broken || !this.picture) this.picture = renderPreview(preview(source, parse(source))) || "<p>This file has no component to draw.</p>";
     const problem = broken ? `Line ${this.document.positionAt(broken.start).line + 1}: ${broken.message}` : "";
     void this.panel.webview.postMessage({ html: this.picture, problem });
   }

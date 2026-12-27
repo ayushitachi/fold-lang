@@ -2,11 +2,11 @@ import type { NodePath } from "@babel/traverse";
 import traverseModule from "@babel/traverse";
 import { parse as parseModule } from "@babel/parser";
 import * as t from "@babel/types";
-import type { Component, Embedded, FoldFile, Layout, LoadStatement, Markup, Name, Span, Statement } from "./ast.ts";
+import type { Component, Embedded, FoldFile, Layout, LoadStatement, Markup, Name, Span, Statement, Store } from "./ast.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { spanOf } from "./parser.ts";
 
-export type Reactive = { kind: "prop" | "state" | "const" | "load" | "function"; name: Name; statement: Statement | null; typeText: string | null };
+export type Reactive = { kind: "prop" | "state" | "const" | "load" | "function" | "store"; name: Name; statement: Statement | null; typeText: string | null };
 
 /** `count += 1`, `query = ""` or `open++` on a state. */
 export interface WriteEdit extends Span {
@@ -15,11 +15,22 @@ export interface WriteEdit extends Span {
   state: string;
 }
 
+/** A place in a component that reads a store: `cart.items`, `cart.has(id)` or `cart` alone. */
+export interface StoreEdit extends Span {
+  kind: "store";
+  store: string;
+  /** The value it reads, or null when it needs the whole store. */
+  field: string | null;
+  shorthand: boolean;
+}
+
 /** `bind={query}` or `bind={form.name}` on a form control. */
 export interface BindEdit extends Span {
   kind: "bind";
   name: Span;
   state: string;
+  /** The store, for `bind={filters.query}`. Then `state` is the value in it. */
+  store: string | null;
   path: string[];
   control: "text" | "number" | "checkbox" | "radio";
   /** For a radio button, its `value`. */
@@ -39,7 +50,7 @@ export interface EachEdit extends Span {
 }
 
 export type EachSlot = "idle" | "loading" | "error" | "empty";
-export type Edit = WriteEdit | BindEdit | EachEdit;
+export type Edit = WriteEdit | BindEdit | EachEdit | StoreEdit;
 
 export interface AnalysedComponent {
   component: Component;
@@ -49,10 +60,17 @@ export interface AnalysedComponent {
   dependencies: Map<Statement, string[]>;
   /** Names that need a stable identity because an effect or load depends on them. */
   memoized: Set<string>;
+  /** The store values that the component shows or depends on, as `cart.items`, or `cart` for all of it. */
+  storeValues: string[];
+}
+
+export interface AnalysedStore extends AnalysedComponent {
+  store: Store;
 }
 
 export interface Analysis {
   components: AnalysedComponent[];
+  stores: AnalysedStore[];
   /** Local names that the file imports from "react", by their exported name. */
   reactImports: Map<string, string>;
   /** Where generated imports go: after directives such as "use client". */
@@ -72,18 +90,24 @@ export function analyse(source: string, file: FoldFile, diagnostics: Diagnostics
   return {
     reactImports: module.reactImports,
     importOffset: module.importOffset,
-    components: file.components.map((component) => new ComponentAnalyser(source, component, diagnostics, module.names).run()),
+    components: file.components.map((component) => new ComponentAnalyser(source, component, diagnostics, module).run()),
+    stores: file.stores.map((store) => {
+      const component: Component = { ...store, exported: "no", typeParameters: null, props: [], layouts: [], markup: [] };
+      return { ...new ComponentAnalyser(source, component, diagnostics, module, true).run(), store };
+    }),
   };
 }
 
 /** Checks the TypeScript outside components, with the components blanked out so offsets stay the same. */
 function readModule(source: string, file: FoldFile, diagnostics: Diagnostics) {
   let text = source;
-  for (const c of file.components) {
+  for (const c of [...file.components, ...file.stores]) {
     text = text.slice(0, c.start) + text.slice(c.start, c.end).replace(/[^\n]/g, " ") + text.slice(c.end);
   }
   const reactImports = new Map<string, string>();
   const names = new Set<string>();
+  /** Names that are stores, or probably are, because they come from a .fold file and start with a small letter. */
+  const stores = new Set(file.stores.map((s) => s.name.text));
   let importOffset = 0;
   try {
     const { program } = parseModule(text, { sourceType: "module", plugins: ["typescript", "jsx"] });
@@ -92,6 +116,7 @@ function readModule(source: string, file: FoldFile, diagnostics: Diagnostics) {
       if (statement.type !== "ImportDeclaration") continue;
       for (const s of statement.specifiers) {
         names.add(s.local.name);
+        if (statement.source.value.endsWith(".fold") && /^[a-z]/.test(s.local.name)) stores.add(s.local.name);
         const typeOnly = statement.importKind === "type" || (s.type === "ImportSpecifier" && s.importKind === "type");
         if (statement.source.value === "react" && s.type === "ImportSpecifier" && s.imported.type === "Identifier" && !typeOnly) {
           reactImports.set(s.imported.name, s.local.name);
@@ -102,28 +127,35 @@ function readModule(source: string, file: FoldFile, diagnostics: Diagnostics) {
     const { pos = 0, message } = error as { pos?: number; message: string };
     diagnostics.error("FOLD002", `${message.replace(/ \(\d+:\d+\)$/, "").replace(/\.$/, "")}.`, { start: pos, end: pos + 1 });
   }
-  return { reactImports, importOffset, names };
+  return { reactImports, importOffset, names, stores };
 }
 
+type Module = ReturnType<typeof readModule>;
+
 type Owner = Statement | Markup;
-type Read = { name: string; node: t.Node; path: NodePath; deferred: boolean };
+/** `rendered` is false when only an event can reach the read. */
+type StoreRead = StoreEdit & { called: boolean; rendered: boolean };
+type Read = { name: string; node: t.Node; path: NodePath; deferred: boolean; rendered: boolean };
 
 class ComponentAnalyser {
   private readonly names = new Map<string, Reactive>();
   private readonly edits: Edit[] = [];
   private readonly reads = new Map<Owner, Read[]>();
+  private readonly storeReads = new Map<Owner, StoreRead[]>();
   private readonly dependencies = new Map<Statement, string[]>();
   private readonly source: string;
   private readonly component: Component;
   private readonly diagnostics: Diagnostics;
-  private readonly imported: Set<string>;
+  private readonly module: Module;
+  private readonly isStore: boolean;
   private readonly hasBrokenLines: boolean;
 
-  constructor(source: string, component: Component, diagnostics: Diagnostics, imported: Set<string>) {
+  constructor(source: string, component: Component, diagnostics: Diagnostics, module: Module, isStore = false) {
     this.source = source;
     this.component = component;
     this.diagnostics = diagnostics;
-    this.imported = imported;
+    this.module = module;
+    this.isStore = isStore;
     this.hasBrokenLines = diagnostics.list.some((d) => d.start >= component.start && d.end <= component.end);
   }
 
@@ -134,13 +166,14 @@ class ComponentAnalyser {
       for (const [code, role] of partsOf(statement)) if (code.node) this.visit(statement, code.node, role);
     }
     for (const markup of component.markup) if (markup.node) this.visit(markup, markup.node, "markup");
+    const storeValues = this.connectStores();
     this.checkOrder();
     this.checkLayouts();
     for (const s of component.statements) {
-      if (s.kind !== "function" && s.kind !== "state") this.dependencies.set(s, this.inputsOf(s));
+      if (s.kind !== "function" && s.kind !== "state" && s.kind !== "use") this.dependencies.set(s, this.inputsOf(s));
     }
     this.checkEffectLoops();
-    return { component, names: this.names, edits: this.edits, dependencies: this.dependencies, memoized: this.findMemoized() };
+    return { component, names: this.names, edits: this.edits, dependencies: this.dependencies, memoized: this.findMemoized(), storeValues };
   }
 
   // ---- Names
@@ -152,6 +185,9 @@ class ComponentAnalyser {
         this.error("FOLD016", `"${name.text}" is already declared in ${component.name.text}. Pick another name.`, name);
         return;
       }
+      if (this.isStore && name.text === "useValue") {
+        this.error("FOLD016", 'Every store already has "useValue". Pick another name.', name);
+      }
       if (name.text === "signal" && component.statements.some((s) => s.kind === "load")) {
         this.error("FOLD016", '"signal" is the abort signal that load provides. Pick another name.', name);
       }
@@ -159,7 +195,16 @@ class ComponentAnalyser {
     };
     for (const p of component.props) add("prop", p.name, null, p.type);
     for (const s of component.statements) {
-      if (s.kind === "const") for (const name of s.names) add("const", name, s, null);
+      if (s.kind === "use") {
+        for (const name of s.names) {
+          add("store", name, s, null);
+          if (!this.module.stores.has(name.text) && !this.module.names.has(name.text)) {
+            this.error("FOLD022", `There is no store called "${name.text}" here. Import it first, such as import { ${name.text} } from "./${name.text}.fold".`, name);
+          }
+        }
+      } else if (this.isStore && s.kind === "const" && (s.names.length !== 1 || (s.code.node?.type === "VariableDeclaration" && s.code.node.declarations[0]!.id.type !== "Identifier"))) {
+        this.error("FOLD001", "In a store, give each const its own line and one name, such as const total = 0.", s);
+      } else if (s.kind === "const") for (const name of s.names) add("const", name, s, null);
       else if (s.kind !== "effect") add(s.kind, s.name, s, s.kind === "function" ? null : s.type);
     }
   }
@@ -176,15 +221,26 @@ class ComponentAnalyser {
   private visit(owner: Owner, node: t.Node, role: Role): void {
     const reads = this.reads.get(owner) ?? [];
     this.reads.set(owner, reads);
+    const storeReads = this.storeReads.get(owner) ?? [];
+    this.storeReads.set(owner, storeReads);
     const statement = t.isStatement(node) ? node : t.expressionStatement(node as t.Expression);
 
     traverse(t.file(t.program([statement])), {
       Identifier: (path) => {
         const { name } = path.node;
-        if (!this.names.has(name) || !path.isReferencedIdentifier()) return;
+        if (!path.isReferencedIdentifier()) return;
+        if (this.module.stores.has(name) && !this.names.has(name)) this.checkMissingUse(path, role);
+        if (!this.names.has(name)) return;
         if (path.parentPath?.isUpdateExpression() || path.findParent((p) => p.isTSType())) return;
-        if (!this.lookup(path, name)) return;
-        reads.push({ name, node: path.node, path, deferred: path.getFunctionParent() !== null });
+        const found = this.lookup(path, name);
+        if (!found) return;
+        const rendered = role === "markup" ? !isDeferred(path) && !isEventHandler(path) : true;
+        if (found.kind === "store") {
+          const read = this.storeRead(path, role, rendered);
+          if (read) storeReads.push(read);
+          return;
+        }
+        reads.push({ name, node: path.node, path, deferred: path.getFunctionParent() !== null, rendered });
       },
       ThisExpression: (path) => {
         const home = path.findParent((p) => p.isClassBody() || p.isObjectMethod() || p.isFunctionExpression());
@@ -205,13 +261,13 @@ class ComponentAnalyser {
       },
       JSXElement: (path) => {
         const { name } = path.node.openingElement;
-        if (name.type === "JSXIdentifier" && name.name === "Each" && !this.imported.has("Each")) this.each(path, node);
+        if (name.type === "JSXIdentifier" && name.name === "Each" && !this.module.names.has("Each")) this.each(path, node);
       },
     });
   }
 
   private write(role: Role, path: NodePath, target: t.Node): void {
-    if (target.type === "MemberExpression") return this.checkMutatingWrite(path, target);
+    if (target.type === "MemberExpression") return this.checkMemberWrite(role, path, target);
     if (target.type !== "Identifier") {
       for (const name of Object.keys(t.getBindingIdentifiers(target))) {
         if (this.lookup(path, name)) {
@@ -224,7 +280,7 @@ class ComponentAnalyser {
     if (!found) return;
     const { name } = target;
     if (found.kind !== "state") {
-      const what = { prop: "a prop", const: "a const", load: "loaded data", function: "a function" }[found.kind];
+      const what = { store: "a store", prop: "a prop", const: "a const", load: "loaded data", function: "a function" }[found.kind];
       this.error("FOLD005", `"${name}" is ${what}, so it cannot be assigned. Only state can change.`, spanOf(target));
       return;
     }
@@ -240,7 +296,9 @@ class ComponentAnalyser {
     if (!isStatementPosition(path)) {
       this.error("FOLD020", `This uses the result of changing "${name}". Change it in its own statement.`, spanOf(node));
     }
-    this.checkReadAfterWrite(path, name);
+    // In a store, a change is there at once.
+    if (this.isStore) this.checkOldValue(path, name, (p) => p.isIdentifier({ name }) && p.isReferencedIdentifier() && this.lookup(p, name) !== null);
+    else this.checkReadAfterWrite(path, name);
     this.edits.push({ kind: "write", ...spanOf(node), node, state: name });
   }
 
@@ -265,9 +323,60 @@ class ComponentAnalyser {
     });
   }
 
-  private checkMutatingWrite(path: NodePath, target: t.MemberExpression): void {
+  /**
+   * Finds a change to shared state that is worked out from a value read before an `await`. Another
+   * component may have changed the state while this one waited, and that change would be lost.
+   */
+  private checkOldValue(write: NodePath, name: string, isRead: (path: NodePath) => boolean): void {
+    if (!write.isAssignmentExpression()) return;
+    const home = write.getFunctionParent();
+    if (!home) return;
+    const report = (at: t.Node) =>
+      this.error("FOLD023", `"${name}" may have changed during the await, and this would undo that change. Read ${name} after the await.`, spanOf(at));
+
+    // cart.items = [...cart.items, await getItem()] reads the list first and then waits.
+    const awaits: Span[] = [];
+    const reads: t.Node[] = [];
+    write.get("right").traverse({ AwaitExpression: (p) => void awaits.push(spanOf(p.node)) });
+    if (write.get("right").isAwaitExpression()) awaits.push(spanOf(write.node.right));
+    write.get("right").traverse({ enter: (p) => void (isRead(p) && reads.push(p.node)) });
+    if (write.node.operator !== "=" && awaits.length) return report(write.node.left);
+    const early = reads.find((r) => awaits.some((a) => r.end! <= a.start));
+    if (early) return report(early);
+
+    // const old = items; await ...; items = [...old, item]
+    write.get("right").traverse({ Identifier: (p) => check(p) });
+    if (write.get("right").isIdentifier()) check(write.get("right") as NodePath<t.Identifier>);
+    function check(p: NodePath<t.Identifier>): void {
+      const declared = p.isReferencedIdentifier() ? p.scope.getBinding(p.node.name)?.path : null;
+      if (!declared?.isVariableDeclarator() || declared.getFunctionParent() !== home) return;
+      const init = declared.get("init") as NodePath;
+      let old = isRead(init);
+      init.traverse({ enter: (q) => void (old ||= isRead(q)) });
+      if (!old) return;
+      let waited = false;
+      home!.traverse({
+        Function: (q) => q.skip(),
+        AwaitExpression: (q) => void (waited ||= q.node.start! >= declared.node.end! && q.node.end! <= write.node.start!),
+      });
+      if (waited) report(p.node);
+    }
+  }
+
+  private checkMemberWrite(role: Role, path: NodePath, target: t.MemberExpression): void {
     const root = rootOf(target);
     const found = root && this.lookup(path, root.name);
+    if (found?.kind === "store") {
+      if (target.object !== root) {
+        const holder = this.source.slice(target.object.start!, target.object.end!);
+        this.error("FOLD007", `React cannot see a change inside "${holder}". Assign a changed copy to ${storeField(target) ?? holder}.`, spanOf(target));
+      } else if (role !== "function" && role !== "effect" && !isDeferred(path)) {
+        this.error("FOLD006", `"${root.name}" changes while the component renders. Move this into a function or an effect.`, spanOf(path.node));
+      } else if (storeField(target)) {
+        this.checkOldValue(path, storeField(target)!, (p) => p.isMemberExpression() && p.node.object.type === "Identifier" && storeField(p.node) === storeField(target));
+      }
+      return;
+    }
     if (!found || (found.kind !== "state" && found.kind !== "prop" && found.kind !== "load")) return;
     if (found.kind === "prop" && !target.computed && t.isIdentifier(target.property, { name: "current" })) return;
     const name = root.name;
@@ -281,8 +390,12 @@ class ComponentAnalyser {
     if (callee.type !== "MemberExpression" || callee.computed || callee.property.type !== "Identifier") return;
     const root = rootOf(callee.object);
     const found = root && this.lookup(path, root.name);
-    if (!found || (found.kind !== "state" && found.kind !== "prop")) return;
     const method = callee.property.name;
+    if (found?.kind === "store" && callee.object !== root && storeField(callee.object) === this.source.slice(callee.object.start!, callee.object.end!) && ARRAY_MUTATORS.test(method)) {
+      const list = storeField(callee.object)!;
+      return this.error("FOLD007", `${list}.${method}() changes "${list}" in place, so React cannot see it. Assign a changed copy to ${list}.`, spanOf(callee));
+    }
+    if (!found || (found.kind !== "state" && found.kind !== "prop")) return;
     const initial = found.statement?.kind === "state" ? found.statement.initial.node : null;
     const direct = callee.object === root;
     const isList = initial?.type === "ArrayExpression" || /(?:\[\]|^(?:Readonly)?Array<.*>)$/.test(found.typeText ?? "");
@@ -301,6 +414,7 @@ class ComponentAnalyser {
     const name = callee.type === "Identifier" ? callee.name : callee.type === "MemberExpression" && callee.property.type === "Identifier" ? callee.property.name : "";
     if (!HOOK.test(name)) return;
     const branch = path.findParent((p) => p.isFunction() || p.isConditionalExpression() || p.isLogicalExpression());
+    if (this.isStore) return this.error("FOLD021", `A store cannot call ${name}, because it lives outside of React. Call it in a component.`, spanOf(callee));
     if ((role === "const" || role === "state") && !branch) return;
     this.error("FOLD021", `Call ${name} in its own const at the top of the component, such as const value = ${name}(...).`, spanOf(callee));
   }
@@ -323,7 +437,8 @@ class ComponentAnalyser {
       root = root.object;
     }
     const found = root?.type === "Identifier" ? this.lookup(path, root.name) : null;
-    if (found?.kind !== "state") {
+    const store = found?.kind === "store" && members.length ? found.name.text : null;
+    if (found?.kind !== "state" && !store) {
       // A state with a mistake in its own line is already reported there.
       if (!found && root?.type === "Identifier" && this.hasBrokenLines) return;
       return this.error("FOLD017", "bind needs a state, such as bind={query} or bind={form.email}.", at);
@@ -341,7 +456,8 @@ class ComponentAnalyser {
     }
     const radioValue = attribute("value")?.value ?? null;
     if (control === "radio" && !radioValue) return this.error("FOLD017", 'A radio button with bind needs a value, such as value="small".', at);
-    this.edits.push({ kind: "bind", ...at, name: spanOf(path.node.name), state: found.name.text, path: members, control, value: radioValue });
+    const state = store ? members.shift()! : found!.name.text;
+    this.edits.push({ kind: "bind", ...at, name: spanOf(path.node.name), store, state, path: members, control, value: radioValue });
   }
 
   private each(path: NodePath<t.JSXElement>, root: t.Node): void {
@@ -417,9 +533,73 @@ class ComponentAnalyser {
 
   // ---- Order, dependencies and memoization
 
+  // ---- Stores
+
+  private checkMissingUse(path: NodePath, role: Role): void {
+    if (path.scope.getBinding((path.node as t.Identifier).name)?.scope.path.isProgram() === false) return;
+    if (!path.parentPath?.isMemberExpression() || path.parentPath.node.object !== path.node) return;
+    const { name } = path.node as t.Identifier;
+    if (!this.isStore) {
+      this.error("FOLD022", `Add "use ${name}" to ${this.component.name.text}, so that it updates when ${name} changes.`, spanOf(path.node));
+    } else if (role !== "function") {
+      this.error("FOLD022", `A store can read another store only in a function. Work this out in a component that uses both.`, spanOf(path.node));
+    }
+  }
+
+  private storeRead(path: NodePath, role: Role, rendered: boolean): StoreRead | null {
+    const { name } = path.node as t.Identifier;
+    const member = path.parentPath?.isMemberExpression() && path.parentPath.node.object === path.node ? path.parentPath : null;
+    const field = member && !member.node.computed && member.node.property.type === "Identifier" ? member.node.property.name : null;
+    if (member?.parentPath?.isUpdateExpression()) return null;
+    const outer = member?.parentPath;
+    // Reading a value to change it, as in cart.count += 1, always uses the latest one.
+    if (outer?.isAssignmentExpression() && outer.node.left === member!.node) return null;
+    const called = Boolean(outer?.isCallExpression() && outer.node.callee === member!.node);
+    // An effect or a load that calls a store function does something. It does not show its result.
+    if (called && (role === "effect" || role === "load")) return null;
+    const parent = path.parentPath;
+    const shorthand = Boolean(parent?.isObjectProperty() && parent.node.shorthand);
+    const whole = field === null || called;
+    return {
+      kind: "store", ...spanOf(whole ? path.node : member!.node), store: name, field: whole ? null : field,
+      shorthand, called, rendered,
+    };
+  }
+
+  /**
+   * Decides which reads of a store need the value of this render. Those get a hook and an edit.
+   * Reads in event handlers stay as they are, and always see the latest value.
+   */
+  private connectStores(): string[] {
+    const rendered = new Set<Statement>();
+    const reach = (owner: Owner) => {
+      for (const read of this.reads.get(owner) ?? []) {
+        const { statement } = this.names.get(read.name)!;
+        if (!read.rendered || statement?.kind !== "function" || rendered.has(statement)) continue;
+        rendered.add(statement);
+        reach(statement);
+      }
+    };
+    for (const s of this.component.statements) if (s.kind !== "function") reach(s);
+    for (const m of this.component.markup) reach(m);
+
+    const values = new Set<string>();
+    for (const [owner, reads] of this.storeReads) {
+      const isEvent = "kind" in owner && owner.kind === "function" && !rendered.has(owner);
+      for (const read of reads) {
+        if (isEvent || !read.rendered) continue;
+        const { called: _called, rendered: _rendered, ...edit } = read;
+        values.add(edit.field === null ? edit.store : `${edit.store}.${edit.field}`);
+        this.edits.push(edit);
+      }
+    }
+    for (const e of this.edits) if (e.kind === "bind" && e.store) values.add(`${e.store}.${e.state}`);
+    return [...values];
+  }
+
   private checkOrder(): void {
     for (const statement of this.component.statements) {
-      if (statement.kind === "function" || statement.kind === "effect") continue;
+      if (statement.kind === "function" || statement.kind === "effect" || statement.kind === "use") continue;
       for (const read of this.reads.get(statement) ?? []) {
         const found = this.names.get(read.name)!;
         if (!found.statement || found.kind === "function" || found.name.start < statement.start) continue;
@@ -437,6 +617,9 @@ class ComponentAnalyser {
     const visit = (from: Statement) => {
       if (seen.has(from)) return;
       seen.add(from);
+      for (const e of this.edits) {
+        if (e.kind === "store" && e.start >= from.start && e.end <= from.end) inputs.add(e.field === null ? e.store : `${e.store}.${e.field}`);
+      }
       for (const { name } of this.reads.get(from) ?? []) {
         const { statement: declared, kind } = this.names.get(name)!;
         if (declared && (kind === "function" || isFunctionConst(declared))) visit(declared);
@@ -451,8 +634,8 @@ class ComponentAnalyser {
     const memoized = new Set<string>();
     const visit = (statement: Statement) => {
       for (const name of this.dependencies.get(statement) ?? []) {
-        const { statement: declared } = this.names.get(name)!;
-        if (!declared || memoized.has(name)) continue;
+        const declared = this.names.get(name)?.statement;
+        if (!declared || declared.kind === "use" || memoized.has(name)) continue;
         if (declared.kind === "load" || (declared.kind === "const" && needsMemo(declared.code.node))) {
           memoized.add(name);
           visit(declared);
@@ -548,6 +731,7 @@ function partsOf(s: Statement): [Embedded, Role][] {
     case "const": return [[s.code, "const"]];
     case "function": return [[s.code, "function"]];
     case "effect": return [[s.body, "effect"]];
+    case "use": return [];
     case "load": return loadParts(s).map((part) => [part, "load"]);
   }
 }
@@ -562,6 +746,29 @@ function rootOf(node: t.Node): t.Identifier | null {
     current = current.type === "MemberExpression" ? current.object : current.expression;
   }
   return current.type === "Identifier" ? current : null;
+}
+
+/** `cart.items` for any path that starts with it. */
+function storeField(node: t.Node): string | null {
+  let current = node;
+  while (current.type === "MemberExpression" || current.type === "TSNonNullExpression") {
+    if (current.type === "TSNonNullExpression") current = current.expression;
+    else if (current.object.type === "Identifier") {
+      return !current.computed && current.property.type === "Identifier" ? `${current.object.name}.${current.property.name}` : null;
+    } else current = current.object;
+  }
+  return null;
+}
+
+/** Whether an expression is the handler itself, as in `onClick={save}` or `onClick={cart.clear}`. */
+function isEventHandler(path: NodePath): boolean {
+  let top = path;
+  while (top.parentPath && !top.parentPath.isJSXExpressionContainer()) {
+    if (top.parentPath.isCallExpression() || top.isFunction()) return false;
+    top = top.parentPath;
+  }
+  const attribute = top.parentPath?.parentPath;
+  return Boolean(attribute?.isJSXAttribute() && /^on[A-Z]/.test(String(attribute.node.name.name)));
 }
 
 /** Whether a write in HTML or a const runs later, from an event, rather than during render. */
