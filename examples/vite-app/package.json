@@ -1,0 +1,12 @@
+{
+  "name": "fold-example-vite",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "foldc check src && tsc --runExternalCode"
+  },
+  "dependencies": { "fold-lang": "*", "react": "^19.3.1", "react-dom": "^19.3.1" },
+  "devDependencies": { "@vitejs/plugin-react": "^6.4.0", "typescript": "^7.1.2", "vite": "^8.4.6" }
+}

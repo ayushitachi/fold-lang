@@ -1,0 +1,51 @@
+{
+  "name": "fold-lang-vscode",
+  "displayName": "Fold",
+  "description": "Errors, colors and a layout picture for .fold files.",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "fold-lang",
+  "repository": { "type": "git", "url": "https://github.com/ayushitachi/fold-lang.git", "directory": "packages/vscode" },
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Programming Languages"],
+  "main": "./dist/extension.cjs",
+  "activationEvents": ["onLanguage:fold"],
+  "contributes": {
+    "languages": [
+      { "id": "fold", "extensions": [".fold"], "aliases": ["Fold"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "fold", "scopeName": "source.fold", "path": "./syntaxes/fold.tmLanguage.json", "embeddedLanguages": { "source.tsx": "typescriptreact" } }
+    ],
+    "snippets": [{ "language": "fold", "path": "./snippets/fold.json" }],
+    "commands": [
+      { "command": "fold.showLayout", "title": "Fold: Show Layout", "icon": "$(layout)" },
+      { "command": "fold.showReact", "title": "Fold: Show React Code", "icon": "$(code)" }
+    ],
+    "menus": {
+      "editor/title": [
+        { "command": "fold.showLayout", "when": "editorLangId == fold", "group": "navigation@1" },
+        { "command": "fold.showReact", "when": "editorLangId == fold", "group": "navigation@2" }
+      ],
+      "commandPalette": [
+        { "command": "fold.showLayout", "when": "editorLangId == fold" },
+        { "command": "fold.showReact", "when": "editorLangId == fold" }
+      ]
+    },
+    "configuration": {
+      "title": "Fold",
+      "properties": {
+        "fold.showLayoutOnOpen": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the layout picture above the code when you open a .fold file."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p . && esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --minify --outfile=dist/extension.cjs",
+    "package": "npm run build && vsce package --no-dependencies --skip-license -o fold-lang.vsix"
+  },
+  "devDependencies": { "@types/vscode": "~1.90.0", "@vscode/vsce": "^4.1.1", "esbuild": "*", "fold-lang": "*", "prettier": "^3.10.0" }
+}

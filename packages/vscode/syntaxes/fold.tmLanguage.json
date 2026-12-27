@@ -1,0 +1,44 @@
+{
+  "scopeName": "source.fold",
+  "patterns": [{ "include": "#layout" }, { "include": "#words" }, { "include": "source.tsx" }],
+  "injections": {
+    "L:source.fold - string - comment - meta.tag": { "patterns": [{ "include": "#layout" }, { "include": "#words" }] }
+  },
+  "repository": {
+    "words": {
+      "patterns": [
+        {
+          "match": "^(?:(export)\\s+(?:(default)\\s+)?)?(component)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": { "name": "keyword.control.export.fold" },
+            "2": { "name": "keyword.control.default.fold" },
+            "3": { "name": "storage.type.component.fold" },
+            "4": { "name": "entity.name.type.component.fold" }
+          }
+        },
+        {
+          "match": "^\\s+(state|load)\\s+([A-Za-z_]\\w*)",
+          "captures": { "1": { "name": "storage.type.fold" }, "2": { "name": "variable.other.fold" } }
+        },
+        { "match": "^\\s+(effect)(?=\\s*\\{)", "captures": { "1": { "name": "storage.type.fold" } } },
+        { "match": "(?:^|\\s)(with)(?=\\s*\\{)", "captures": { "1": { "name": "keyword.control.fold" } } }
+      ]
+    },
+    "layout": {
+      "begin": "^\\s+(layout)\\b([^{\\n]*)\\{",
+      "beginCaptures": { "1": { "name": "storage.type.fold" }, "2": { "patterns": [{ "include": "#options" }] } },
+      "end": "\\}",
+      "patterns": [
+        { "match": "//.*$", "name": "comment.line.double-slash.fold" },
+        { "match": "[A-Za-z_][\\w-]*", "name": "entity.name.tag.fold" }
+      ]
+    },
+    "options": {
+      "patterns": [
+        { "match": "\"[^\"]*\"|'[^']*'", "name": "string.quoted.fold" },
+        { "match": "\\b\\d+(?:\\.\\d+)?\\b", "name": "constant.numeric.fold" },
+        { "match": "[a-z]+(?=\\s*:)", "name": "variable.parameter.fold" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "fold-lang-repo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "examples/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "npm run build -w fold-lang && npm run build -w fold-lang-vscode",
+    "test": "npm run build -w fold-lang && vitest run",
+    "example": "npm run dev -w fold-example-vite",
+    "extension": "npm run package -w fold-lang-vscode"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.21",
+    "@babel/eslint-parser": "^7.28.0",
+    "@jridgewell/trace-mapping": "^0.3.31",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "babel-plugin-react-compiler": "^1.0.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.39.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "jsdom": "^31.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,41 @@
+interface Item {
+  id: number;
+  text: string;
+  done: boolean;
+}
+
+export component Todo() {
+  state items: Item[] = [{ id: 1, text: "Buy milk", done: false }]
+  state draft = ""
+  const left = items.filter((item) => !item.done).length
+
+  function add() {
+    items = [...items, { id: Date.now(), text: draft, done: false }];
+    draft = "";
+  }
+
+  function toggle(id: number) {
+    items = items.map((item) => (item.id === id ? { ...item, done: !item.done } : item));
+  }
+
+  // Keep the browser tab in step with the list.
+  effect {
+    document.title = `${left} left`;
+  }
+
+  <h1>Todo</h1>
+  <p>{left} left</p>
+  <input bind={draft} placeholder="What needs doing?" aria-label="New item" />
+  <button onClick={add} disabled={draft.trim() === ""}>Add</button>
+  <ul>
+    <Each of={items} empty={<li>Nothing to do.</li>}>
+      {(item) => (
+        <li key={item.id}>
+          <label>
+            <input type="checkbox" checked={item.done} onChange={() => toggle(item.id)} /> {item.text}
+          </label>
+        </li>
+      )}
+    </Each>
+  </ul>
+}

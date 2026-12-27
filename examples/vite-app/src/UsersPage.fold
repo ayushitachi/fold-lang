@@ -1,0 +1,54 @@
+import { searchUsers, type User } from "./api";
+
+export component UsersPage(title: string = "Users") {
+  state query = ""
+  state activeOnly = false
+
+  load users: User[] = searchUsers(query, activeOnly, signal)
+    with { debounce: 250 }
+
+  function clear() {
+    query = "";
+    activeOnly = false;
+  }
+
+  layout(columns: "220px 1fr", gap: 24) {
+    header   header
+    sidebar  results
+    footer   footer
+  }
+
+  layout(below: 640) {
+    header
+    sidebar
+    results
+    footer
+  }
+
+  <header>
+    <h1>{title}</h1>
+  </header>
+
+  <sidebar>
+    <input bind={query} placeholder="Search" aria-label="Search users" />
+    <label><input type="checkbox" bind={activeOnly} /> Active only</label>
+    <button onClick={clear}>Clear</button>
+  </sidebar>
+
+  <results>
+    <ul>
+      <Each
+        of={users}
+        loading={<li>Loading...</li>}
+        error={(error) => <li className="error">{error.message}</li>}
+        empty={<li>No users found.</li>}
+      >
+        {(user) => <li key={user.id}>{user.name}, {user.team}</li>}
+      </Each>
+    </ul>
+  </results>
+
+  <footer>
+    <small>Built with Fold</small>
+  </footer>
+}

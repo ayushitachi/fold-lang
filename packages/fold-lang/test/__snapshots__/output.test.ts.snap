@@ -1,0 +1,87 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`generated React > prints a whole component 1`] = `
+"import { useEffect, useState } from "react";
+import { searchUsers, type User } from "./api";
+
+export function UsersPage({ title = "Users" }: { title?: string; }) {
+const [query, setQuery] = useState("");
+
+const [activeOnly, setActiveOnly] = useState(false);
+
+const [usersResult, setUsersResult] = useState<{ inputs: { query: typeof query; activeOnly: typeof activeOnly }; data: User[] | null; error: Error | null } | null>(null);
+
+useEffect(() => {
+const controller = new AbortController();
+const { signal } = controller;
+const run = async () => {
+try {
+const data: User[] = await searchUsers(query, activeOnly, signal);
+if (!signal.aborted) setUsersResult({ inputs: { query, activeOnly }, data, error: null });
+} catch (error) {
+if (!signal.aborted) setUsersResult({ inputs: { query, activeOnly }, data: null, error: error instanceof Error ? error : new Error(String(error)) });
+}
+};
+const timer = setTimeout(run, 250);
+return () => {
+clearTimeout(timer);
+controller.abort();
+};
+}, [query, activeOnly]);
+
+const users = usersResult === null || !Object.is(usersResult.inputs.query, query) || !Object.is(usersResult.inputs.activeOnly, activeOnly) ? { status: "loading" as const } : usersResult.error !== null ? { status: "error" as const, error: usersResult.error } : { status: "ready" as const, data: usersResult.data as User[] };
+
+function clear() {
+    setQuery("");
+    setActiveOnly(false);
+  }
+
+const layoutStyles = \`
+.UsersPage-12k15ja {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: 220px 1fr;
+  grid-template-areas:
+    "header header"
+    "sidebar results"
+    "footer footer";
+}
+@media (width < 640px) {
+.UsersPage-12k15ja {
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  grid-template-rows: none;
+  grid-template-areas:
+    "header"
+    "sidebar"
+    "results"
+    "footer";
+}
+}
+\`;
+
+return (
+<div className="UsersPage-12k15ja">
+<style href="UsersPage-12k15ja" precedence="default">{layoutStyles}</style>
+<header style={{ gridArea: "header" }}>
+    <h1>{title}</h1>
+  </header>
+<aside style={{ gridArea: "sidebar" }}>
+    <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" aria-label="Search users" />
+    <label><input type="checkbox" checked={activeOnly} onChange={(event) => setActiveOnly(event.target.checked)} /> Active only</label>
+    <button onClick={clear}>Clear</button>
+  </aside>
+<div style={{ gridArea: "results" }}>
+    <ul>
+      {users.status === "loading" && <li>Loading...</li>}
+{users.status === "error" && <li className="error">{users.error.message}</li>}
+{users.status === "ready" && (users.data.length === 0 ? <li>No users found.</li> : users.data.map((user) => <li key={user.id}>{user.name}, {user.team}</li>))}
+    </ul>
+  </div>
+<footer style={{ gridArea: "footer" }}>
+    <small>Built with Fold</small>
+  </footer>
+</div>
+);
+}
+"
+`;

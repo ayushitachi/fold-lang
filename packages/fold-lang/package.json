@@ -1,0 +1,31 @@
+{
+  "name": "fold-lang",
+  "version": "0.1.0",
+  "description": "A small language for writing React: normal TypeScript and HTML, plus state, load, effect and layout.",
+  "type": "module",
+  "bin": { "foldc": "bin/foldc.js" },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./vite": { "types": "./dist/vite.d.ts", "default": "./dist/vite.js" },
+    "./package.json": "./package.json"
+  },
+  "files": ["bin", "dist"],
+  "typescript": {
+    "contentMapper": {
+      "exec": ["node", "dist/mapper.js"],
+      "extensions": [".fold"],
+      "compilerOptions": []
+    }
+  },
+  "scripts": { "build": "tsc -p ." },
+  "dependencies": {
+    "@babel/parser": "^8.1.9",
+    "@babel/traverse": "^8.0.0",
+    "@babel/types": "^8.0.0",
+    "@jridgewell/gen-mapping": "^0.3.0",
+    "prettier": "^3.10.0"
+  },
+  "peerDependencies": { "react": ">=19", "vite": ">=7" },
+  "peerDependenciesMeta": { "vite": { "optional": true } },
+  "engines": { "node": ">=22" }
+}

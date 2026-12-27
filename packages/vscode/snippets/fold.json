@@ -1,0 +1,22 @@
+{
+  "Component": {
+    "prefix": "component",
+    "body": ["export component ${1:Name}() {", "  state ${2:value} = ${3:\"\"}", "", "  <${4:div}>$0</${4:div}>", "}"],
+    "description": "A Fold component"
+  },
+  "Load data": {
+    "prefix": "load",
+    "body": ["load ${1:items}: ${2:Item}[] = ${3:fetchItems}(signal)"],
+    "description": "Load data, with loading and error handled"
+  },
+  "Layout": {
+    "prefix": "layout",
+    "body": ["layout(columns: \"${1:220px 1fr}\", gap: ${2:16}) {", "  header   header", "  sidebar  content", "}"],
+    "description": "A layout drawn as a map"
+  },
+  "Each": {
+    "prefix": "each",
+    "body": ["<Each of={${1:items}} loading={<p>Loading...</p>} error={(error) => <p>{error.message}</p>} empty={<p>Nothing here.</p>}>", "  {(${2:item}) => <${3:li} key={${2:item}.id}>$0</${3:li}>}", "</Each>"],
+    "description": "Repeat HTML for a list"
+  }
+}
