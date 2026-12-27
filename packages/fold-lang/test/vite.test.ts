@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import react from "@vitejs/plugin-react";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { build, createServer, type Rolldown } from "vite";
+import { build, createLogger, createServer, type Rolldown } from "vite";
 import fold from "../src/vite.ts";
 import { wait } from "./run.ts";
 
@@ -44,6 +44,23 @@ test("the dev server hot reloads a .fold file and keeps React state", async () =
     for (let i = 0; i < 40 && !sent.length; i++) await wait(100);
     expect(sent[0]).toMatchObject({ type: "update", updates: [{ path: "/A.fold.tsx" }] });
     expect((await server.transformRequest("/A.fold.tsx"))!.code).toContain("useState(2)");
+  } finally {
+    await server.close();
+  }
+});
+
+test("the dev server finds the packages that .fold files import before it starts", async () => {
+  await writeFile(path.join(root, "index.html"), '<script type="module" src="/A.fold"></script>');
+  const messages: string[] = [];
+  const customLogger = { ...createLogger("silent"), warn: (m: string) => messages.push(m), error: (m: string) => messages.push(m) };
+  const server = await createServer({ ...config(), customLogger, cacheDir: path.join(root, ".vite"), server: { port: 0, ws: false } });
+  try {
+    await server.listen();
+    const optimizer = server.environments.client.depsOptimizer!;
+    await optimizer.scanProcessing;
+    expect(messages).toEqual([]);
+    const found = { ...optimizer.metadata.discovered, ...optimizer.metadata.optimized };
+    expect(Object.keys(found)).toContain("react");
   } finally {
     await server.close();
   }

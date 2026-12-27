@@ -13,7 +13,7 @@
     "build": "npm run build -w fold-lang && npm run build -w fold-lang-vscode",
     "test": "npm run build -w fold-lang && vitest run",
     "example": "npm run dev -w fold-example-vite",
-    "extension": "npm run package -w fold-lang-vscode"
+    "extension": "npm run package -w fold-lang-vscode && node scripts/install-extension.js"
   },
   "devDependencies": {
     "@babel/core": "^7.29.21",

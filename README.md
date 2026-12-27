@@ -53,9 +53,10 @@ You need Node 22 or later. The packages are not on npm yet, so use this reposito
 npm install
 npm run build
 npm run example      # the example app, at http://localhost:5173
-npm run extension    # builds packages/vscode/fold-lang.vsix
-code --install-extension packages/vscode/fold-lang.vsix
+npm run extension    # colors, errors and the layout picture in your editor
 ```
+
+`npm run extension` installs into VS Code, Cursor, Windsurf and VSCodium, whichever you have. Reload the editor window afterwards. Until then, `.fold` files open as plain text. To install by hand, run **Extensions: Install from VSIX...** in the editor and choose `packages/vscode/fold-lang.vsix`.
 
 ## Use it in a Vite app
 
@@ -396,7 +397,7 @@ One known gap: the `react-hooks/exhaustive-deps` lint rule may complain about ej
 
 ### How it is tested
 
-`npm test` runs 103 tests:
+`npm test` runs 104 tests:
 
 - **Rules:** each error has an example of code it must reject, and a set of valid code checks for false alarms.
 - **Behavior:** compiled components run in a simulated browser, including old answers that arrive late.

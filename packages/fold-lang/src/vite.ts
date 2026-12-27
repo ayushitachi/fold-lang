@@ -12,6 +12,7 @@ export default function fold(): Plugin {
   return {
     name: "fold",
     enforce: "pre",
+    config: () => ({ optimizeDeps: { rolldownOptions: { plugins: [dependencyScan()] } } }),
     configResolved(config) {
       root = config.root;
     },
@@ -45,6 +46,20 @@ export default function fold(): Plugin {
       if (!file.endsWith(".fold")) return;
       const served = this.environment.moduleGraph.getModulesByFile(`${file}.tsx`);
       return [...new Set([...modules, ...(served ?? [])])];
+    },
+  };
+}
+
+/** Before the dev server starts, Vite looks for packages to prepare. That search only runs its own plugins. */
+function dependencyScan() {
+  return {
+    name: "fold:dependency-scan",
+    async load(id: string) {
+      const file = sourceFile(id);
+      if (!file) return null;
+      // A file with errors gives no code here. The page reports them when it loads the file.
+      const { code } = compile(await readFile(file, "utf8"), path.basename(file));
+      return { code: code || "export {};", moduleType: "tsx" as const };
     },
   };
 }
